@@ -60,7 +60,27 @@ A análise do código de referência em `.NET 8` (`legado/`) e do esquema relaci
 
 ## 3. Estratégia de Otimização de Banco e Queries
 
-> *(Em progresso — será detalhada nas Fases 3 e 4 com os índices aplicados, planos `EXPLAIN ANALYZE` e contagem final de queries por endpoint.)*
+### 3.1 Índices Cirúrgicos no PostgreSQL (`backend/sql/indexes.sql`)
+
+O `sql/schema.sql` original não define índices para chaves estrangeiras nem para colunas de filtro/ordenação. Foram criados **12 índices direcionados** (aplicáveis de forma idempotente via `npm run db:indexes`, seguido de `ANALYZE`), evitando redundâncias:
+
+- **Sem índices redundantes em PKs compostas:** `reuniao_usuario (reuniao_id, pessoa_id)` e `reuniao_pilar (reuniao_id, pilar_id)` já possuem chave primária composta iniciando por `reuniao_id`, atendendo buscas por reunião via `Index Scan` sem custo extra de escrita/armazenamento.
+- **Índices compostos alinhados à ordenação (`ORDER BY`):** índices como `(planta_id, periodo DESC, id DESC)` em `dashboard_snapshot` e `(entidade_tipo, entidade_id, criado_em DESC)` em `comentario` eliminam também a etapa de `Sort` em memória.
+- **Índice funcional para filtro case-insensitive:** `idx_piap_upper_status_id ON piap (UPPER(status), id)` atende o filtro `UPPER(status) = $1` sem invalidar o índice.
+
+#### Validação via `EXPLAIN (ANALYZE, BUFFERS)` (Antes × Depois)
+
+| Consulta Crítica | Antes (Plano / Tempo / Buffers) | Depois (Plano / Tempo / Buffers) | Ganho |
+|---|---|---|---:|
+| `dashboard_snapshot` (`planta_id = 1 ORDER BY periodo DESC, id DESC LIMIT 10`) | `Seq Scan + Sort` · 24,94 ms · 315 bufs | `Index Scan` (sem Sort) · **0,40 ms** · 12 bufs | **62×** |
+| `indicador_valor` (`planta_id = 1 AND periodo = '2026-11-30'`) | `Seq Scan` · 86,27 ms · 1.448 bufs | `Bitmap Index Scan` · **0,40 ms** · 28 bufs | **217×** |
+| `meta_indicador` (`planta_id = 1 AND indicador_id = 1 AND periodo = ...`) | `Seq Scan` · 2,08 ms · 33 bufs | `Index Scan` · **0,13 ms** · 3 bufs | **16×** |
+| `comentario` (`entidade_tipo = 'PIAP' AND entidade_id = 1 ORDER BY criado_em DESC LIMIT 5`) | `Seq Scan + Sort` · 32,06 ms · 547 bufs | `Index Scan` (sem Sort) · **0,15 ms** · 7 bufs | **210×** |
+| `escalonamento` (`piap_id = 1 ORDER BY id ASC`) | `Seq Scan + Sort` · 15,17 ms · 247 bufs | `Index Scan` (sem Sort) · **0,12 ms** · 3 bufs | **128×** |
+
+### 3.2 Eliminação de N+1 nas Rotas (Fase 4)
+
+> *(Será detalhada na Fase 4 conforme implementarmos os 5 endpoints restantes.)*
 
 ---
 
