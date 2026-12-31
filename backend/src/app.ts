@@ -4,6 +4,10 @@ import { ZodError } from 'zod';
 import { AppError } from './errors/app-error.js';
 import type { QueryExecutor } from './infra/db.js';
 import { healthRoutes } from './routes/health.routes.js';
+import { reunioesRoutes } from './routes/reunioes.routes.js';
+import { dashboardRoutes } from './routes/dashboard.routes.js';
+import { piapsRoutes } from './routes/piaps.routes.js';
+import { escalonamentosRoutes } from './routes/escalonamentos.routes.js';
 
 export interface BuildAppOptions {
   db: QueryExecutor;
@@ -66,6 +70,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   await app.register(healthRoutes, { db: options.db });
+  await app.register(reunioesRoutes, { db: options.db });
+  await app.register(dashboardRoutes, { db: options.db });
+  await app.register(piapsRoutes, { db: options.db });
+  await app.register(escalonamentosRoutes, { db: options.db });
 
   return app;
 }
