@@ -3,14 +3,15 @@ import type { Env } from '../config/env.js';
 
 const { Pool, types } = pg;
 
-// Preserva DATE (OID 1082) como "YYYY-MM-DD" e TIMESTAMP (OID 1114) como "YYYY-MM-DD HH:mm:ss"
-// evitando deslocamentos de fuso horário ao converter para Date no Node.js.
-types.setTypeParser(types.builtins.DATE, (val: string) => val);
-types.setTypeParser(types.builtins.TIMESTAMP, (val: string) =>
-  val.length >= 19 ? val.slice(0, 19) : val,
-);
-// Converte BIGINT / INT8 (OID 20) para number (seguro dentro de Number.MAX_SAFE_INTEGER)
-types.setTypeParser(types.builtins.INT8, (val: string) => Number(val));
+function configurePgTypeParsers(): void {
+  types.setTypeParser(types.builtins.DATE, (val: string) => val);
+  types.setTypeParser(types.builtins.TIMESTAMP, (val: string) =>
+    val.length >= 19 ? val.slice(0, 19) : val,
+  );
+  types.setTypeParser(types.builtins.INT8, (val: string) => Number(val));
+}
+
+configurePgTypeParsers();
 
 export interface QueryExecutor {
   query<T extends pg.QueryResultRow = pg.QueryResultRow>(
