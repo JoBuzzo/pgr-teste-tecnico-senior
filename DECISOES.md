@@ -78,12 +78,46 @@ O `sql/schema.sql` original não define índices para chaves estrangeiras nem pa
 | `comentario` (`entidade_tipo = 'PIAP' AND entidade_id = 1 ORDER BY criado_em DESC LIMIT 5`) | `Seq Scan + Sort` · 32,06 ms · 547 bufs | `Index Scan` (sem Sort) · **0,15 ms** · 7 bufs | **210×** |
 | `escalonamento` (`piap_id = 1 ORDER BY id ASC`) | `Seq Scan + Sort` · 15,17 ms · 247 bufs | `Index Scan` (sem Sort) · **0,12 ms** · 3 bufs | **128×** |
 
-### 3.2 Eliminação de N+1 nas Rotas (Fase 4)
+### 3.2 Eliminação de N+1 e Otimização por Endpoint (`backend/`)
 
-> *(Será detalhada na Fase 4 conforme implementarmos os 5 endpoints restantes.)*
+- **`GET /api/reunioes` (61 → 1 query SQL):** reescrita em consulta única com `CTE` paginada (`base_reunioes`) combinada a `LEFT JOIN LATERAL` para agregar presença (`COUNT(*) FILTER`), PIAPS e planos em aberto usando os índices de PK/FK, descartando consultas auxiliares de efeito colateral do legado.
+- **`GET /api/dashboard/:plantaId` (96 → 5 queries SQL):** consulta de planta seguida de duas rodadas paralelas via `Promise.all` (1ª: snapshots + definições de indicadores; 2ª: medições com `ROW_NUMBER() OVER (PARTITION BY periodo)` e metas com `DISTINCT ON (indicador_id, periodo)` em lote via `= ANY($2::date[])`).
+- **`GET /api/piaps` (45 → 3 queries SQL):** listagem com `LEFT JOIN pessoa` (autor) seguida de busca em lote paralela (`Promise.all`) dos escalonamentos e dos 5 comentários mais recentes por PIAP (`ROW_NUMBER()`).
+- **`GET /api/escalonamentos` (20 → 1 query SQL):** consulta única com `LEFT JOIN piap` e self-join em `escalonamento` (`campo_escalonado_id`) para trazer o vínculo anterior sem loops recursivos.
+- **`GET /api/reunioes/:id/resumo` (28 → 7 a 9 queries SQL em 2 rodadas paralelas):** após validar a existência da reunião (`404` se inexistente), participantes, pilares, indicadores, planos, PIAPS e comentários são buscados em paralelo com `Promise.all`, seguidos de uma segunda rodada em lote para comentários de planos e escalonamentos de PIAPS.
 
 ---
 
 ## 4. Benchmark Comparativo (Legado × Nova Solução)
 
-> *(Será preenchido na Fase 7 após a implementação dos 6 endpoints e aplicação dos índices.)*
+Medições sobre a mesma base PostgreSQL 16 (424.425 registros, seed padrão `20261130`), média de 3 execuções por endpoint:
+
+| Endpoint | Legado (.NET 8) | Nova Solução (`backend/`) | Ganho Latência | Redução SQL |
+|---|---:|---:|---:|---:|
+| `GET /health` | 42 ms · 1 SQL | **1,84 ms** · 1 SQL | **23×** | — |
+| `GET /api/reunioes` | 586 ms · 61 SQL | **11,79 ms** (warm: 3,2 ms) · **1 SQL** | **50×** | **-98,4%** |
+| `GET /api/reunioes?plantaId=1&nivel=N1` | 590 ms · 61 SQL | **4,99 ms** · **1 SQL** | **118×** | **-98,4%** |
+| `GET /api/dashboard/1` | 903 ms · 96 SQL | **14,01 ms** (warm: 4,8 ms) · **5 SQL** | **64×** | **-94,8%** |
+| `GET /api/piaps` | 467 ms · 45 SQL | **9,10 ms** · **3 SQL** | **51×** | **-93,3%** |
+| `GET /api/escalonamentos` | 177 ms · 20 SQL | **3,12 ms** · **1 SQL** | **57×** | **-95,0%** |
+| `GET /api/reunioes/1/resumo` | 252 ms · 28 SQL | **21,64 ms** (warm: 6,9 ms) · **7 SQL** | **12×** (warm: 36×) | **-75,0%** |
+| `GET /api/reunioes/9999999/resumo` | 14 ms · 404 | **2,27 ms** · 404 | **6×** | — |
+
+---
+
+## 5. Testes Automatizados e Interface (`frontend/`)
+
+### 5.1 Estratégia de Testes (`backend/tests/`)
+- **Testes unitários e de contrato (`npm test` — 28 testes, sem dependência de banco):** cobrem todas as regras puras de domínio (`calculateSemaphore` incluindo regressão do bug de `OEE`, `resolveEffectiveValue`, `parseNumericString`, `extractTrend`), validação de entrada/bloqueio de SQL injection (`400`) e contratos HTTP das 6 rotas via `fastify.inject()` (`200`, `400`, `404`, `405`, `500`, `503`).
+- **Testes de integração real (`npm run test:integration` — 6 testes):** validam os 6 endpoints ponta a ponta contra o PostgreSQL 16 populado, garantindo também o teto máximo de consultas SQL por rota.
+
+### 5.2 Interface Web (`frontend/`)
+- Construída em **React 19 + Vite + TypeScript (`strict: true`) + Tailwind CSS v4**, sem bibliotecas pesadas de UI ou ícones decorativos (bundle enxuto de ~75 kB gzip).
+- Consome os 6 endpoints da nova API com filtros funcionais, modal de resumo completo da reunião, formatação de datas no padrão brasileiro (`DD/MM/YYYY`) e camada de tradução de enums (`EM_ANALISE` -> `Em análise`, `CONCLUIDA` -> `Concluída`, etc.).
+
+---
+
+## 6. Como Executar a Nova Solução
+
+- Instruções detalhadas de compilação, índices, execução e testes do backend: [`backend/README.md`](./backend/README.md)
+- Instruções de execução e build da interface web: [`frontend/README.md`](./frontend/README.md)
